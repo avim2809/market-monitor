@@ -1,0 +1,20 @@
+{
+  "name": "market-monitor",
+  "version": "1.0.0",
+  "description": "24/5 zero-broker-credential Linux VPS Market Monitor with 5-Engine Radar (Telegram, Discord/Slack, Email SMTP)",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "once": "node src/index.mjs --once",
+    "digest": "node src/index.mjs --digest",
+    "test-notify": "node src/index.mjs --test-notify",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "^6.9.16"
+  }
+}

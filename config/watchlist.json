@@ -1,0 +1,93 @@
+{
+  "etf_options_universe": [
+    "SPY",
+    "QQQ",
+    "GLD",
+    "SLV",
+    "TLT",
+    "XLE",
+    "XLF",
+    "XLI",
+    "IWM",
+    "UUP"
+  ],
+  "fx_gold_universe": [
+    { "symbol": "EURUSD=X", "label": "EUR/USD", "decimals": 4 },
+    { "symbol": "USDJPY=X", "label": "USD/JPY", "decimals": 2 },
+    { "symbol": "GC=F", "label": "Gold Futures (GC=F)", "decimals": 2 }
+  ],
+  "stock_watchlist": [
+    {
+      "symbol": "PGNY",
+      "market": "US",
+      "currency": "USD",
+      "direction": "below",
+      "trigger": 35.60,
+      "note": "Rule #7 Pro Research verified pullback zone (patient bid area near $35.50)."
+    },
+    {
+      "symbol": "SARO",
+      "market": "US",
+      "currency": "USD",
+      "direction": "below",
+      "trigger": 28.50,
+      "note": "Piotroski 9/9, 7 up / 0 down EPS revisions, Beta 0.52."
+    },
+    {
+      "symbol": "FLYW",
+      "market": "US",
+      "currency": "USD",
+      "direction": "below",
+      "trigger": 21.65,
+      "note": "Payments pullback watch near 50-EMA."
+    },
+    {
+      "symbol": "SUPN",
+      "market": "US",
+      "currency": "USD",
+      "direction": "below",
+      "trigger": 32.00,
+      "note": "Run Rule #7 Pro Research before staging."
+    },
+    {
+      "symbol": "SSNC",
+      "market": "US",
+      "currency": "USD",
+      "direction": "trend_watch",
+      "trigger": null,
+      "note": "Non-stretched US pullback/trend candidate (run Rule #7 Pro Research)."
+    },
+    {
+      "symbol": "OKE",
+      "market": "US",
+      "currency": "USD",
+      "direction": "trend_watch",
+      "trigger": null,
+      "note": "Non-stretched US energy midstream candidate (run Rule #7 Pro Research)."
+    },
+    {
+      "symbol": "GLD",
+      "market": "US_ETF",
+      "currency": "USD",
+      "direction": "above",
+      "trigger": 341.00,
+      "note": "Regime shift alert — re-evaluate gold bias / spreads."
+    },
+    {
+      "symbol": "FORTY.TA",
+      "market": "TASE",
+      "currency": "ILA",
+      "direction": "below",
+      "trigger": 41200,
+      "note": "Net-cash IT backup pullback zone (Formula Systems)."
+    },
+    {
+      "symbol": "NICE.TA",
+      "market": "TASE",
+      "currency": "ILA",
+      "direction": "above",
+      "trigger": 31300,
+      "note": "200-DMA reclaim trigger for NICE on TASE."
+    }
+  ]
+}

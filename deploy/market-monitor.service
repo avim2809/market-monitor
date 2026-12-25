@@ -1,0 +1,19 @@
+[Unit]
+Description=24/5 Market Monitor Daemon (5-Engine Radar)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=monitor
+WorkingDirectory=/opt/market-monitor
+EnvironmentFile=/opt/market-monitor/.env
+ExecStart=/usr/bin/node /opt/market-monitor/src/index.mjs
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=market-monitor
+
+[Install]
+WantedBy=multi-user.target
