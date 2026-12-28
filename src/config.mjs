@@ -82,6 +82,7 @@ export function loadConfig() {
       openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
       anthropicApiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
       groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+      openrouterApiKey: (process.env.OPENROUTER_API_KEY || '').trim(),
       latestBriefPath: path.join(ROOT_DIR, 'data', 'latest_brief.json'),
     },
 

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { parseIbkrFlexXml, mergeIbkrFlexIntoPortfolio } from '../src/ibkrFlexSync.mjs';
 import {
   detectLlmProvider,
+  detectLlmProviders,
+  generateDecisionBrief,
   isActionRequiredBrief,
   shouldRunBriefSlot,
   markBriefSlotSent,
@@ -62,7 +64,7 @@ test('detectLlmProvider, shouldRunBriefSlot, and fallback brief behave cleanly',
   assert.equal(detectLlmProvider({ aiBrief: {} }).provider, null);
   assert.deepEqual(
     detectLlmProvider({ aiBrief: { geminiApiKey: 'g-test', openaiApiKey: 'o-test' } }),
-    { provider: 'gemini', apiKey: 'g-test', model: 'gemini-2.5-flash' },
+    { provider: 'gemini', apiKey: 'g-test', model: 'gemini-flash-latest' },
   );
   assert.deepEqual(
     detectLlmProvider({ aiBrief: { provider: 'openai', geminiApiKey: 'g-test', openaiApiKey: 'o-test', model: 'gpt-4.1-mini' } }),
@@ -90,6 +92,74 @@ test('detectLlmProvider, shouldRunBriefSlot, and fallback brief behave cleanly',
   });
   assert.match(fallback, /^ACTION READY/);
   assert.match(fallback, /SLV near invalidation/);
+});
+
+test('detectLlmProviders orders failover chain cleanly and scopes custom model to primary only', () => {
+  const providers = detectLlmProviders({
+    aiBrief: {
+      model: 'custom-primary-model',
+      geminiApiKey: 'g-key',
+      groqApiKey: 'gr-key',
+      openrouterApiKey: 'or-key',
+      openaiApiKey: 'oa-key',
+      anthropicApiKey: 'an-key',
+    },
+  });
+  assert.deepEqual(
+    providers.map((p) => [p.provider, p.model]),
+    [
+      ['gemini', 'custom-primary-model'],
+      ['groq', 'llama-3.3-70b-versatile'],
+      ['openrouter', 'openrouter/auto'],
+      ['openai', 'gpt-4o-mini'],
+      ['anthropic', 'claude-3-5-haiku-latest'],
+    ],
+  );
+
+  const forced = detectLlmProviders({
+    aiBrief: {
+      provider: 'openrouter',
+      model: 'google/gemini-flash-1.5',
+      geminiApiKey: 'g-key',
+      openrouterApiKey: 'or-key',
+    },
+  });
+  assert.deepEqual(
+    forced.map((p) => [p.provider, p.model]),
+    [
+      ['openrouter', 'google/gemini-flash-1.5'],
+      ['gemini', 'gemini-flash-latest'],
+    ],
+  );
+});
+
+test('generateDecisionBrief fails over from Gemini HTTP 404 to Groq and records fallbackNotes', async () => {
+  const calls = [];
+  const brief = await generateDecisionBrief({
+    config: {
+      tz: 'Asia/Jerusalem',
+      aiBrief: {
+        geminiApiKey: 'g-key',
+        groqApiKey: 'gr-key',
+        openrouterApiKey: 'or-key',
+      },
+    },
+    snapshot: { todayStr: '2026-12-28', positionSummaries: [], optionSummaries: [] },
+    alerts: [{ severity: 'WARNING', engine: 'Options', title: 'SLV near invalidation', body: '$38.30 vs $38.90' }],
+    portfolioState: { cash_snapshots: { ibkr_usd_excess_liquidity: { cash_net: 1792.19 } } },
+    callLlmFn: async (candidate) => {
+      calls.push(candidate.provider);
+      if (candidate.provider === 'gemini') throw new Error('Gemini HTTP 404');
+      return { text: 'ACTION READY — REVIEW & SUBMIT\n- Check SLV at $38.90.', model: candidate.model };
+    },
+  });
+
+  assert.deepEqual(calls, ['gemini', 'groq']);
+  assert.equal(brief.provider, 'groq');
+  assert.equal(brief.model, 'llama-3.3-70b-versatile');
+  assert.equal(brief.error, null);
+  assert.match(brief.fallbackNotes, /Gemini HTTP 404/);
+  assert.equal(brief.actionRequired, true);
 });
 
 test('apiServer serves auth-protected GET /api/brief and POST /api/brief', async () => {

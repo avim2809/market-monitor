@@ -3,11 +3,14 @@ import path from 'node:path';
 import { getLocalParts } from './config.mjs';
 
 const DEFAULT_MODELS = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-flash-latest',
+  groq: 'llama-3.3-70b-versatile',
+  openrouter: 'openrouter/auto',
   openai: 'gpt-4o-mini',
   anthropic: 'claude-3-5-haiku-latest',
-  groq: 'llama-3.3-70b-versatile',
 };
+
+const PROVIDER_ORDER = ['gemini', 'groq', 'openrouter', 'openai', 'anthropic'];
 
 const SYSTEM_PROMPT = [
   'You are an institutional multi-broker trading triage assistant (strictly READ-ONLY — never auto-execute orders).',
@@ -25,25 +28,36 @@ const SYSTEM_PROMPT = [
   '7. Never mention broker account IDs or API keys.',
 ].join('\n');
 
-export function detectLlmProvider(config) {
+export function detectLlmProviders(config) {
   const ai = config?.aiBrief || {};
   const forced = String(ai.provider || '').trim().toLowerCase();
+  const customModel = (ai.model || '').trim();
   const keys = {
     gemini: (ai.geminiApiKey || '').trim(),
+    groq: (ai.groqApiKey || '').trim(),
+    openrouter: (ai.openrouterApiKey || '').trim(),
     openai: (ai.openaiApiKey || '').trim(),
     anthropic: (ai.anthropicApiKey || '').trim(),
-    groq: (ai.groqApiKey || '').trim(),
   };
 
-  if (forced && keys[forced]) {
-    return { provider: forced, apiKey: keys[forced], model: (ai.model || '').trim() || DEFAULT_MODELS[forced] };
+  const order = forced && keys[forced]
+    ? [forced, ...PROVIDER_ORDER.filter((name) => name !== forced)]
+    : PROVIDER_ORDER;
+
+  const configured = [];
+  for (const name of order) {
+    if (!keys[name]) continue;
+    configured.push({
+      provider: name,
+      apiKey: keys[name],
+      model: configured.length === 0 && customModel ? customModel : DEFAULT_MODELS[name],
+    });
   }
-  for (const name of ['gemini', 'openai', 'anthropic', 'groq']) {
-    if (keys[name]) {
-      return { provider: name, apiKey: keys[name], model: (ai.model || '').trim() || DEFAULT_MODELS[name] };
-    }
-  }
-  return { provider: null, apiKey: '', model: null };
+  return configured;
+}
+
+export function detectLlmProvider(config) {
+  return detectLlmProviders(config)[0] || { provider: null, apiKey: '', model: null };
 }
 
 export function isActionRequiredBrief(text) {
@@ -147,26 +161,68 @@ export function buildDeterministicFallbackBrief({ snapshot, alerts, portfolioSta
   return lines.join('\n');
 }
 
+function parseModelVersion(name) {
+  const m = String(name).match(/gemini-(\d+(?:\.\d+)?)/i);
+  return m ? Number(m[1]) : 0;
+}
+
+async function discoverGeminiFlashModel(apiKey) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const candidates = (data?.models || [])
+    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+    .map((m) => String(m.name || '').replace(/^models\//, ''))
+    .filter((id) => /gemini.*flash/i.test(id) && !/(image|audio|tts|vision|embedding|live|exp)/i.test(id));
+
+  if (!candidates.length) return null;
+
+  const stable = candidates.filter((id) => !/(lite|preview)/i.test(id));
+  const pool = stable.length ? stable : candidates;
+  pool.sort((a, b) => {
+    const vDiff = parseModelVersion(b) - parseModelVersion(a);
+    if (vDiff !== 0) return vDiff;
+    const aLatest = /latest/i.test(a) ? 1 : 0;
+    const bLatest = /latest/i.test(b) ? 1 : 0;
+    if (bLatest !== aLatest) return bLatest - aLatest;
+    return a.localeCompare(b);
+  });
+  return pool[0] || null;
+}
+
+async function callGeminiOnce(apiKey, model, userPrompt) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 1600 },
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+}
+
 async function callLlm(providerCfg, userPrompt) {
   const { provider, apiKey, model } = providerCfg;
 
   if (provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 700 },
-      }),
-      signal: AbortSignal.timeout(25000),
-    });
+    let activeModel = model;
+    let res = await callGeminiOnce(apiKey, activeModel, userPrompt);
+    if (res.status === 404) {
+      const discovered = await discoverGeminiFlashModel(apiKey);
+      if (discovered && discovered !== activeModel) {
+        activeModel = discovered;
+        res = await callGeminiOnce(apiKey, activeModel, userPrompt);
+      }
+    }
     if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
     const data = await res.json();
     const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
     if (!text) throw new Error('Gemini returned empty text');
-    return text;
+    return { text, model: activeModel };
   }
 
   if (provider === 'anthropic') {
@@ -179,7 +235,7 @@ async function callLlm(providerCfg, userPrompt) {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 700,
+        max_tokens: 1200,
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: userPrompt }],
       }),
@@ -189,23 +245,29 @@ async function callLlm(providerCfg, userPrompt) {
     const data = await res.json();
     const text = (data?.content || []).map((c) => c.text || '').join('').trim();
     if (!text) throw new Error('Anthropic returned empty text');
-    return text;
+    return { text, model };
   }
 
-  // OpenAI & Groq (OpenAI-compatible chat completions)
-  const endpoint = provider === 'groq'
-    ? 'https://api.groq.com/openai/v1/chat/completions'
-    : 'https://api.openai.com/v1/chat/completions';
+  // OpenAI, Groq & OpenRouter (OpenAI-compatible chat completions)
+  let endpoint = 'https://api.openai.com/v1/chat/completions';
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (provider === 'groq') {
+    endpoint = 'https://api.groq.com/openai/v1/chat/completions';
+  } else if (provider === 'openrouter') {
+    endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+    headers['HTTP-Referer'] = 'https://github.com/avim2809/market-monitor';
+    headers['X-Title'] = 'Market Monitor Decision Brief';
+  }
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
+    headers,
     body: JSON.stringify({
       model,
       temperature: 0.2,
-      max_tokens: 700,
+      max_tokens: 1200,
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },
         { role: 'user', content: userPrompt },
@@ -217,7 +279,7 @@ async function callLlm(providerCfg, userPrompt) {
   const data = await res.json();
   const text = data?.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error(`${provider} returned empty text`);
-  return text;
+  return { text, model };
 }
 
 export function loadLatestBrief(filePath) {
@@ -234,25 +296,39 @@ export function saveLatestBrief(filePath, brief) {
   fs.writeFileSync(filePath, JSON.stringify(brief, null, 2), 'utf8');
 }
 
-export async function generateDecisionBrief({ config, snapshot, alerts, portfolioState, ibkrFlex = null, slot = 'manual', now = new Date() }) {
-  const providerCfg = detectLlmProvider(config);
+export async function generateDecisionBrief({ config, snapshot, alerts, portfolioState, ibkrFlex = null, slot = 'manual', now = new Date(), callLlmFn = callLlm }) {
+  const candidates = detectLlmProviders(config);
   const prompt = buildBriefingPrompt({ snapshot, alerts, portfolioState, ibkrFlex });
 
-  let text;
+  let text = null;
   let usedProvider = 'deterministic';
   let usedModel = 'fallback';
   let error = null;
+  let fallbackNotes = null;
+  const errors = [];
 
-  if (providerCfg.provider) {
+  for (const candidate of candidates) {
     try {
-      text = await callLlm(providerCfg, prompt);
-      usedProvider = providerCfg.provider;
-      usedModel = providerCfg.model;
+      const result = await callLlmFn(candidate, prompt);
+      if (typeof result === 'string') {
+        text = result;
+        usedModel = candidate.model;
+      } else {
+        text = result?.text || '';
+        usedModel = result?.model || candidate.model;
+      }
+      if (!text) throw new Error(`${candidate.provider} returned empty text`);
+      usedProvider = candidate.provider;
+      error = null;
+      fallbackNotes = errors.length ? errors.join(' | ') : null;
+      break;
     } catch (err) {
-      error = err.message;
-      text = buildDeterministicFallbackBrief({ snapshot, alerts, portfolioState, now });
+      errors.push(`${candidate.provider}(${candidate.model}): ${err.message}`);
     }
-  } else {
+  }
+
+  if (!text) {
+    error = errors.join(' | ') || null;
     text = buildDeterministicFallbackBrief({ snapshot, alerts, portfolioState, now });
   }
 
@@ -264,6 +340,7 @@ export async function generateDecisionBrief({ config, snapshot, alerts, portfoli
     model: usedModel,
     actionRequired: isActionRequiredBrief(text),
     error,
+    fallbackNotes,
     text,
   };
 }
