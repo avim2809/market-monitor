@@ -8,6 +8,14 @@ import { dispatchNotification, formatAlertsBatch, getConfiguredChannels } from '
 import { fetchAiTradingBridgeAlerts } from './aiTradingBridge.mjs';
 import { loadAlertFeed, saveAlertFeed, recordScanResult } from './alertFeed.mjs';
 import { startApiServer } from './apiServer.mjs';
+import { syncIbkrFlexPortfolio } from './ibkrFlexSync.mjs';
+import {
+  generateDecisionBrief,
+  shouldRunBriefSlot,
+  markBriefSlotSent,
+  loadLatestBrief,
+  saveLatestBrief,
+} from './aiBriefing.mjs';
 
 function collectSymbols(portfolioState, watchlist) {
   const syms = new Set();
@@ -26,18 +34,26 @@ async function runCycle(
   config,
   {
     forceDigest = false,
+    forceBrief = false,
     ignoreCooldown = false,
     notify = true,
     alertFeed = null,
     persistFeed = true,
     nextPollAt = null,
     onScanComplete = null,
+    onBriefGenerated = null,
   } = {},
 ) {
   const now = new Date();
   const local = getLocalParts(now, config.tz);
   const watchlist = loadWatchlist(config.watchlistPath);
-  const { state: portfolioState, source } = await loadPortfolioState(config);
+  const { state: rawPortfolioState, source } = await loadPortfolioState(config);
+  const ibkrFlex = await syncIbkrFlexPortfolio(config, rawPortfolioState, now.getTime());
+  const portfolioState = ibkrFlex.portfolioState;
+  if (ibkrFlex.enabled) {
+    if (ibkrFlex.error) console.warn(`[ibkr-flex] warning: ${ibkrFlex.error}`);
+    else console.log(`[ibkr-flex] synced (${ibkrFlex.fromCache ? 'cache' : 'live'}) at ${ibkrFlex.syncedAt}`);
+  }
   const symbols = collectSymbols(portfolioState, watchlist);
 
   console.log(`[${local.dateStr} ${local.timeStr} ${config.tz}] Scanning ${symbols.length} symbols (portfolio: ${source})...`);
@@ -71,8 +87,15 @@ async function runCycle(
     }
   }
 
+  const feed = alertFeed || loadAlertFeed(config.alertFeedPath);
+  const ackedKeys = new Set(
+    (feed.activeAlerts || []).filter((a) => a.acknowledged).map((a) => a.key),
+  );
   const alertState = loadAlertState(config.alertStatePath);
-  const toSend = ignoreCooldown ? alerts : filterAndTrackAlerts(alerts, alertState, config.cooldownHours, now.getTime());
+  let toSend = ignoreCooldown ? alerts : filterAndTrackAlerts(alerts, alertState, config.cooldownHours, now.getTime());
+  if (config.suppressAckedNotifications && !ignoreCooldown && ackedKeys.size > 0) {
+    toSend = toSend.filter((a) => !ackedKeys.has(a.key));
+  }
   const suppressSend = !config.dryRun && !notify;
 
   console.log(`[scan] Evaluated ${Object.keys(indicatorsBySymbol).length}/${symbols.length} symbols | ${alerts.length} active triggers | ${suppressSend ? '0 (notify disabled)' : `${toSend.length} new to send`}`);
@@ -120,6 +143,51 @@ async function runCycle(
     }
   }
 
+  // Scheduled / On-Demand Cloud AI Decision Brief (Mon-Fri AI_BRIEF_TIMES, e.g. 10:30, 16:50)
+  const dueBriefSlot = forceBrief
+    ? { dateStr: local.dateStr, slotKey: 'manual' }
+    : shouldRunBriefSlot(config, alertState, now);
+
+  if (dueBriefSlot && (forceBrief || !suppressSend)) {
+    const brief = await generateDecisionBrief({
+      config,
+      snapshot,
+      alerts,
+      portfolioState,
+      ibkrFlex,
+      slot: dueBriefSlot.slotKey,
+      now,
+    });
+    if (!config.dryRun) {
+      saveLatestBrief(config.aiBrief.latestBriefPath, brief);
+    }
+    if (typeof onBriefGenerated === 'function') {
+      onBriefGenerated(brief);
+    }
+    const skipForQuiet = !forceBrief && config.aiBrief.onlyOnAction && !brief.actionRequired;
+    if (!skipForQuiet && !suppressSend) {
+      const subject = brief.actionRequired
+        ? `[ACTION] AI Decision Brief (${brief.dateStr} ${brief.slot})`
+        : `[QUIET] AI Decision Brief (${brief.dateStr} ${brief.slot})`;
+      const res = await dispatchNotification(config, {
+        subject,
+        text: brief.text,
+        severity: brief.actionRequired ? 'WARNING' : 'INFO',
+      });
+      if (!config.dryRun && res.delivered.length > 0 && dueBriefSlot.slotKey !== 'manual') {
+        markBriefSlotSent(alertState, dueBriefSlot.dateStr, dueBriefSlot.slotKey);
+      }
+      if (res.failed.length) {
+        console.error('[brief] Failed channels:', res.failed);
+      } else if (res.delivered.length) {
+        console.log(`[brief] Delivered (${brief.provider}/${brief.model}) via:`, res.delivered.join(', '));
+      }
+    } else if (skipForQuiet && !config.dryRun && dueBriefSlot.slotKey !== 'manual') {
+      markBriefSlotSent(alertState, dueBriefSlot.dateStr, dueBriefSlot.slotKey);
+      console.log(`[brief] ${dueBriefSlot.slotKey} quiet (onlyOnAction=true) — saved locally, notification suppressed.`);
+    }
+  }
+
   if (!config.dryRun && notify) {
     saveAlertState(config.alertStatePath, alertState);
   }
@@ -131,6 +199,12 @@ async function runCycle(
     symbolsTotal: symbols.length,
     symbolsEvaluated: Object.keys(indicatorsBySymbol).length,
     quoteErrors: errors.length,
+    ibkrFlex: {
+      enabled: ibkrFlex.enabled,
+      fromCache: ibkrFlex.fromCache,
+      syncedAt: ibkrFlex.syncedAt,
+      error: ibkrFlex.error,
+    },
     aiTradingBridge: {
       enabled: bridge.enabled,
       errors: bridge.errors,
@@ -141,7 +215,6 @@ async function runCycle(
     nextPollAt,
   };
 
-  const feed = alertFeed || loadAlertFeed(config.alertFeedPath);
   const delta = recordScanResult(feed, {
     alerts,
     newlyNotified,
@@ -186,34 +259,49 @@ async function main() {
     return;
   }
 
+  if (args.has('--brief') && !args.has('--once')) {
+    await runCycle(config, { forceBrief: true, notify: true });
+    return;
+  }
+
   if (args.has('--digest') && !args.has('--once')) {
     await runCycle(config, { forceDigest: true });
     return;
   }
 
   if (args.has('--once')) {
-    await runCycle(config, { forceDigest: args.has('--digest'), ignoreCooldown: true });
+    await runCycle(config, {
+      forceDigest: args.has('--digest'),
+      forceBrief: args.has('--brief'),
+      ignoreCooldown: true,
+    });
     return;
   }
 
   // Continuous 24/5 Daemon Mode
   const startedAtMs = Date.now();
   const alertFeed = loadAlertFeed(config.alertFeedPath);
+  let latestBrief = loadLatestBrief(config.aiBrief.latestBriefPath);
   let apiServer = null;
   let running = false;
 
-  console.log(`[daemon] Market Monitor started | TZ=${config.tz} | Poll=${config.pollIntervalMinutes}m | ActiveOnly=${config.activeHoursOnly} | Digest=${config.morningDigestTime} | Channels=${channels.join(', ') || 'stdout-only'}`);
+  console.log(`[daemon] Market Monitor started | TZ=${config.tz} | Poll=${config.pollIntervalMinutes}m | ActiveOnly=${config.activeHoursOnly} | Digest=${config.morningDigestTime} | Briefs=${config.aiBrief.enabled ? config.aiBrief.times.join(',') : 'off'} | Channels=${channels.join(', ') || 'stdout-only'}`);
 
-  async function executeScan({ notify = true } = {}) {
+  async function executeScan({ notify = true, forceBrief = false } = {}) {
     if (running) return { busy: true };
     running = true;
     try {
       const nextPollAt = new Date(Date.now() + config.pollIntervalMinutes * 60 * 1000).toISOString();
       return await runCycle(config, {
         notify,
+        forceBrief,
         alertFeed,
         persistFeed: true,
         nextPollAt,
+        onBriefGenerated: (brief) => {
+          latestBrief = brief;
+          apiServer?.broadcast('brief', { generatedAt: brief.generatedAt, actionRequired: brief.actionRequired, provider: brief.provider });
+        },
         onScanComplete: ({ delta, newlyNotified, deliveredChannels, lastScan }) => {
           apiServer?.broadcast('scan', { lastScan, delta });
           if (delta.triggeredCount > 0 || delta.resolvedCount > 0 || newlyNotified.length > 0) {
@@ -231,6 +319,42 @@ async function main() {
     }
   }
 
+  async function executeBriefOnly({ notify = false } = {}) {
+    const now = new Date();
+    const { state: rawPortfolioState } = await loadPortfolioState(config);
+    const ibkrFlex = await syncIbkrFlexPortfolio(config, rawPortfolioState, now.getTime());
+    const brief = await generateDecisionBrief({
+      config,
+      snapshot: alertFeed.snapshot || { todayStr: getLocalParts(now, config.tz).dateStr, positionSummaries: [], optionSummaries: [] },
+      alerts: alertFeed.activeAlerts || [],
+      portfolioState: ibkrFlex.portfolioState,
+      ibkrFlex,
+      slot: 'on-demand',
+      now,
+    });
+    if (!config.dryRun) {
+      saveLatestBrief(config.aiBrief.latestBriefPath, brief);
+    }
+    latestBrief = brief;
+    apiServer?.broadcast('brief', { generatedAt: brief.generatedAt, actionRequired: brief.actionRequired, provider: brief.provider });
+
+    let delivered = [];
+    let failed = [];
+    if (notify) {
+      const subject = brief.actionRequired
+        ? `[ACTION] AI Decision Brief (${brief.dateStr})`
+        : `[QUIET] AI Decision Brief (${brief.dateStr})`;
+      const res = await dispatchNotification(config, {
+        subject,
+        text: brief.text,
+        severity: brief.actionRequired ? 'WARNING' : 'INFO',
+      });
+      delivered = res.delivered;
+      failed = res.failed;
+    }
+    return { brief, delivered, failed };
+  }
+
   if (config.api.enabled) {
     apiServer = await startApiServer({
       config,
@@ -238,6 +362,8 @@ async function main() {
       getFeed: () => alertFeed,
       saveFeed: (feed) => saveAlertFeed(config.alertFeedPath, feed),
       triggerScan: ({ notify = true } = {}) => executeScan({ notify }),
+      getLatestBrief: () => latestBrief,
+      triggerBrief: ({ notify = false } = {}) => executeBriefOnly({ notify }),
       isScanInProgress: () => running,
     });
     console.log(`[api] Dashboard & Alert API listening on http://${apiServer.host}:${apiServer.port} (auth: ${config.api.apiKey ? 'api-key' : 'loopback-open'})`);

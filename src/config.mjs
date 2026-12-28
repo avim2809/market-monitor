@@ -45,6 +45,7 @@ export function loadConfig() {
     activeHoursOnly: toBool(process.env.ACTIVE_HOURS_ONLY, true),
     morningDigestTime: (process.env.MORNING_DIGEST_TIME || '09:30').trim(),
     cooldownHours: Math.max(0.25, toNum(process.env.COOLDOWN_HOURS, 6)),
+    suppressAckedNotifications: toBool(process.env.SUPPRESS_ACKED_NOTIFICATIONS, true),
     dryRun: toBool(process.env.DRY_RUN, false),
 
     github: {
@@ -59,6 +60,29 @@ export function loadConfig() {
       apiUrl: (process.env.AI_TRADING_API_URL || '').trim(),
       apiKey: (process.env.AI_TRADING_API_KEY || '').trim(),
       minPatternConfidence: toNum(process.env.AI_TRADING_MIN_PATTERN_CONFIDENCE, 0.70),
+    },
+
+    ibkrFlex: {
+      token: (process.env.IBKR_FLEX_TOKEN || '').trim(),
+      queryId: (process.env.IBKR_FLEX_QUERY_ID || '').trim(),
+      refreshMinutes: Math.max(5, toNum(process.env.IBKR_FLEX_REFRESH_MINUTES, 60)),
+      cachePath: path.join(ROOT_DIR, 'data', 'ibkr_flex_cache.json'),
+    },
+
+    aiBrief: {
+      enabled: toBool(process.env.AI_BRIEF_ENABLED, true),
+      times: (process.env.AI_BRIEF_TIMES || '10:30,16:50')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      onlyOnAction: toBool(process.env.AI_BRIEF_ONLY_ON_ACTION, false),
+      provider: (process.env.AI_BRIEF_PROVIDER || '').trim(),
+      model: (process.env.AI_BRIEF_MODEL || '').trim(),
+      geminiApiKey: (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim(),
+      openaiApiKey: (process.env.OPENAI_API_KEY || '').trim(),
+      anthropicApiKey: (process.env.ANTHROPIC_API_KEY || '').trim(),
+      groqApiKey: (process.env.GROQ_API_KEY || '').trim(),
+      latestBriefPath: path.join(ROOT_DIR, 'data', 'latest_brief.json'),
     },
 
     telegram: {

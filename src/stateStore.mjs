@@ -3,16 +3,17 @@ import path from 'node:path';
 
 export function loadAlertState(statePath) {
   if (!fs.existsSync(statePath)) {
-    return { sentAt: {}, lastDigestDate: null };
+    return { sentAt: {}, lastDigestDate: null, sentBriefSlots: {} };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
     return {
       sentAt: parsed.sentAt && typeof parsed.sentAt === 'object' ? parsed.sentAt : {},
       lastDigestDate: parsed.lastDigestDate || null,
+      sentBriefSlots: parsed.sentBriefSlots && typeof parsed.sentBriefSlots === 'object' ? parsed.sentBriefSlots : {},
     };
   } catch {
-    return { sentAt: {}, lastDigestDate: null };
+    return { sentAt: {}, lastDigestDate: null, sentBriefSlots: {} };
   }
 }
 

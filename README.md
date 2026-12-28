@@ -76,7 +76,9 @@ When running in daemon mode, `market-monitor` serves a zero-dependency web dashb
 | `GET /api/alerts/history` | Triggered/notified/resolved/acknowledged history (`?limit=50`, `?event=...`, `?severity=...`) |
 | `GET /api/snapshot` | Latest position, option, and ETF snapshot + morning digest |
 | `GET /api/digest` | Latest morning digest (`?format=text` for plain text) |
-| `GET /api/events` | Real-time Server-Sent Events (`connected`, `scan`, `alerts`, `ack`) |
+| `GET /api/brief` | Latest Cloud AI Decision Brief (`?format=text` for plain text) |
+| `POST /api/brief` | Generate Cloud AI Decision Brief on demand (`{"notify":true\|false}`) |
+| `GET /api/events` | Real-time Server-Sent Events (`connected`, `scan`, `alerts`, `ack`, `brief`) |
 | `POST /api/alerts/ack` | Acknowledge alert(s): `{"key":"...","by":"agent","note":"..."}` or `{"all":true}` |
 | `POST /api/alerts/unack` | Clear acknowledgement(s): `{"key":"..."}` or `{"all":true}` |
 | `POST /api/scan` | Trigger an immediate scan (`{"notify":true|false}`; returns `409` if busy) |

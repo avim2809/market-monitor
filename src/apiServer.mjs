@@ -138,6 +138,8 @@ export async function startApiServer({
   getFeed,
   saveFeed,
   triggerScan,
+  getLatestBrief = () => null,
+  triggerBrief = null,
   isScanInProgress = () => false,
   startedAtMs = Date.now(),
 }) {
@@ -219,6 +221,9 @@ export async function startApiServer({
             OPPORTUNITY: counts.opportunity,
             INFO: counts.info,
           },
+          ibkrFlexEnabled: Boolean(config?.ibkrFlex?.token && config?.ibkrFlex?.queryId),
+          aiBriefEnabled: Boolean(config?.aiBrief?.enabled),
+          suppressAckedNotifications: Boolean(config?.suppressAckedNotifications),
           scanInProgress: Boolean(isScanInProgress()),
         });
         return;
@@ -286,6 +291,28 @@ export async function startApiServer({
           return;
         }
         sendJson(res, 200, digest);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/brief') {
+        const fmt = (url.searchParams.get('format') || '').toLowerCase();
+        const brief = getLatestBrief() || { generatedAt: null, actionRequired: false, provider: null, text: '' };
+        if (fmt === 'text') {
+          sendText(res, 200, brief.text || '', 'text/plain; charset=utf-8');
+          return;
+        }
+        sendJson(res, 200, brief);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/brief') {
+        const body = await readJsonBody(req);
+        if (!triggerBrief) {
+          sendJson(res, 503, { error: 'Brief generator unavailable' });
+          return;
+        }
+        const result = await triggerBrief({ notify: body.notify === true });
+        sendJson(res, 200, { ok: true, ...result });
         return;
       }
 

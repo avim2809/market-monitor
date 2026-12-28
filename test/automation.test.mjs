@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseIbkrFlexXml, mergeIbkrFlexIntoPortfolio } from '../src/ibkrFlexSync.mjs';
+import {
+  detectLlmProvider,
+  isActionRequiredBrief,
+  shouldRunBriefSlot,
+  markBriefSlotSent,
+  buildDeterministicFallbackBrief,
+} from '../src/aiBriefing.mjs';
+import { startApiServer } from '../src/apiServer.mjs';
+
+test('parseIbkrFlexXml & mergeIbkrFlexIntoPortfolio update IBKR stops/cash and preserve Psagot', () => {
+  const xml = `
+    <FlexQueryResponse queryName="Monitor" type="AF">
+      <FlexStatements count="1">
+        <FlexStatement>
+          <CashReport>
+            <CashReportCurrency currency="BASE_SUMMARY" endingCash="1805.50" endingSettledCash="1805.50" />
+          </CashReport>
+          <EquitySummaryInBase>
+            <EquitySummaryByReportDateInBase reportDate="20261228" total="3410.25" />
+          </EquitySummaryInBase>
+          <OpenPositions>
+            <OpenPosition symbol="WMG" assetCategory="STK" levelOfDetail="SUMMARY" position="14" markPrice="34.50" positionValue="483.00" fifoPnlUnrealized="17.10" currency="USD" />
+          </OpenPositions>
+          <OpenOrders>
+            <OpenOrder symbol="WMG" buySell="SELL" orderType="TRAIL" orderID="853598838" trailingStopPrice="31.91" quantity="14" tif="GTC" orderStatus="PreSubmitted" />
+          </OpenOrders>
+        </FlexStatement>
+      </FlexStatements>
+    </FlexQueryResponse>
+  `;
+
+  const flex = parseIbkrFlexXml(xml);
+  assert.equal(flex.cash, 1805.5);
+  assert.equal(flex.netLiquidity, 3410.25);
+  assert.equal(flex.positions.length, 1);
+  assert.equal(flex.stopOrders[0].stopPrice, 31.91);
+
+  const portfolio = {
+    active_positions: [
+      { broker: 'ibkr', ticker: 'NASDAQ:WMG', shares: 14, last_price: 33.91, protection: { current_stop: 31.59, order_id: '853598838' } },
+      { broker: 'psagot', ticker: 'TASE:KMDA', shares: 141, last_rate: 3017, protection: { current_trigger_ila: 2814.18 } },
+    ],
+    cash_snapshots: { ibkr_usd_excess_liquidity: { cash_net: 1792.19, net_liquidity: 3375.85 } },
+  };
+
+  const merged = mergeIbkrFlexIntoPortfolio(portfolio, flex, '2026-12-28T12:00:00Z');
+  assert.equal(merged.cash_snapshots.ibkr_usd_excess_liquidity.cash_net, 1805.5);
+  assert.equal(merged.cash_snapshots.ibkr_usd_excess_liquidity.net_liquidity, 3410.25);
+  assert.equal(merged.active_positions[0].last_price, 34.5);
+  assert.equal(merged.active_positions[0].protection.current_stop, 31.91);
+  // Psagot untouched
+  assert.equal(merged.active_positions[1].last_rate, 3017);
+  assert.equal(merged.active_positions[1].protection.current_trigger_ila, 2814.18);
+  // Original not mutated
+  assert.equal(portfolio.active_positions[0].protection.current_stop, 31.59);
+});
+
+test('detectLlmProvider, shouldRunBriefSlot, and fallback brief behave cleanly', () => {
+  assert.equal(detectLlmProvider({ aiBrief: {} }).provider, null);
+  assert.deepEqual(
+    detectLlmProvider({ aiBrief: { geminiApiKey: 'g-test', openaiApiKey: 'o-test' } }),
+    { provider: 'gemini', apiKey: 'g-test', model: 'gemini-2.5-flash' },
+  );
+  assert.deepEqual(
+    detectLlmProvider({ aiBrief: { provider: 'openai', geminiApiKey: 'g-test', openaiApiKey: 'o-test', model: 'gpt-4.1-mini' } }),
+    { provider: 'openai', apiKey: 'o-test', model: 'gpt-4.1-mini' },
+  );
+
+  assert.equal(isActionRequiredBrief('ACTION READY — REVIEW & SUBMIT\n- Check SLV'), true);
+  assert.equal(isActionRequiredBrief('NO ACTION NEEDED\nAll quiet.'), false);
+
+  const cfg = { tz: 'Asia/Jerusalem', aiBrief: { enabled: true, times: ['10:30', '16:50'] } };
+  const state = { sentBriefSlots: {} };
+  // Mon 2026-12-28 16:55 IST = 14:55Z
+  const mon1655 = new Date('2026-12-28T14:55:00Z');
+  const due = shouldRunBriefSlot(cfg, state, mon1655);
+  assert.deepEqual(due, { dateStr: '2026-12-28', slotKey: '16:50' });
+  markBriefSlotSent(state, due.dateStr, due.slotKey);
+  assert.equal(shouldRunBriefSlot(cfg, state, mon1655), null);
+  // Saturday skipped
+  assert.equal(shouldRunBriefSlot(cfg, state, new Date('2026-12-26T14:55:00Z')), null);
+
+  const fallback = buildDeterministicFallbackBrief({
+    snapshot: { todayStr: '2026-12-28', positionSummaries: [{}], optionSummaries: [] },
+    alerts: [{ severity: 'WARNING', title: 'SLV near invalidation', body: 'Spot $38.30 vs $38.90' }],
+    portfolioState: { cash_snapshots: { ibkr_usd_excess_liquidity: { cash_net: 1792.19 } } },
+  });
+  assert.match(fallback, /^ACTION READY/);
+  assert.match(fallback, /SLV near invalidation/);
+});
+
+test('apiServer serves auth-protected GET /api/brief and POST /api/brief', async () => {
+  let savedBrief = { generatedAt: '2026-12-28T12:00:00Z', actionRequired: false, provider: 'deterministic', text: 'NO ACTION NEEDED\nAll calm.' };
+  const feed = { updatedAt: '2026-12-28T12:00:00Z', activeAlerts: [], history: [], lastScan: null, snapshot: null, latestDigest: null };
+  const server = await startApiServer({
+    config: {
+      api: { host: '127.0.0.1', port: 0, apiKey: 'test-secret' },
+      ibkrFlex: { token: '', queryId: '' },
+      aiBrief: { enabled: true },
+      suppressAckedNotifications: true,
+    },
+    getFeed: () => feed,
+    saveFeed: () => {},
+    getLatestBrief: () => savedBrief,
+    triggerBrief: async ({ notify }) => {
+      savedBrief = { generatedAt: '2026-12-28T12:05:00Z', actionRequired: true, provider: 'test', text: `ACTION READY — notify=${notify}` };
+      return { brief: savedBrief, delivered: notify ? ['discord'] : [], failed: [] };
+    },
+  });
+
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const unauth = await fetch(`${base}/api/brief`);
+    assert.equal(unauth.status, 401);
+
+    const getText = await fetch(`${base}/api/brief?format=text`, { headers: { 'X-API-Key': 'test-secret' } });
+    assert.equal(getText.status, 200);
+    assert.match(await getText.text(), /NO ACTION NEEDED/);
+
+    const postRes = await fetch(`${base}/api/brief`, {
+      method: 'POST',
+      headers: { 'X-API-Key': 'test-secret', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notify: true }),
+    });
+    assert.equal(postRes.status, 200);
+    const body = await postRes.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.brief.actionRequired, true);
+    assert.deepEqual(body.delivered, ['discord']);
+
+    const health = await (await fetch(`${base}/api/health`, { headers: { 'X-API-Key': 'test-secret' } })).json();
+    assert.equal(health.aiBriefEnabled, true);
+    assert.equal(health.ibkrFlexEnabled, false);
+    assert.equal(health.suppressAckedNotifications, true);
+  } finally {
+    await server.close();
+  }
+});
