@@ -85,6 +85,14 @@ export function loadConfig() {
     dataDir: path.join(ROOT_DIR, 'data'),
     portfolioCachePath: path.join(ROOT_DIR, 'data', 'portfolio_cache.json'),
     alertStatePath: path.join(ROOT_DIR, 'data', 'alert_state.json'),
+    alertFeedPath: path.join(ROOT_DIR, 'data', 'alerts_feed.json'),
+
+    api: {
+      enabled: toBool(process.env.API_ENABLED, true),
+      host: (process.env.API_HOST || '127.0.0.1').trim(),
+      port: toNum(process.env.API_PORT, 8090),
+      apiKey: (process.env.API_KEY || '').trim(),
+    },
   };
 }
 

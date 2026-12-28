@@ -67,7 +67,13 @@ async function sendTelegram(config, subject, text) {
 }
 
 async function sendDiscord(config, subject, text, severity = 'INFO') {
+  const firstLine = String(text || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean) || '';
+  const content = `${subject}${firstLine ? ` — ${firstLine}` : ''}`.slice(0, 1900);
   const body = {
+    content,
     embeds: [
       {
         title: subject.slice(0, 250),
@@ -78,7 +84,9 @@ async function sendDiscord(config, subject, text, severity = 'INFO') {
       },
     ],
   };
-  const res = await fetch(config.discord.webhookUrl, {
+  const url = new URL(config.discord.webhookUrl);
+  url.searchParams.set('wait', 'true');
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -87,6 +95,10 @@ async function sendDiscord(config, subject, text, severity = 'INFO') {
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(`Discord HTTP ${res.status}: ${errText.slice(0, 200)}`);
+  }
+  const data = await res.json().catch(() => null);
+  if (data?.id) {
+    console.log(`[discord] Delivered message ${data.id} to channel ${data.channel_id}`);
   }
 }
 
