@@ -9,6 +9,7 @@ import { fetchAiTradingBridgeAlerts } from './aiTradingBridge.mjs';
 import { loadAlertFeed, saveAlertFeed, recordScanResult } from './alertFeed.mjs';
 import { startApiServer } from './apiServer.mjs';
 import { syncIbkrFlexPortfolio } from './ibkrFlexSync.mjs';
+import { enrichOpportunityAlerts } from './optionsAutoScorer.mjs';
 import {
   generateDecisionBrief,
   shouldRunBriefSlot,
@@ -16,6 +17,8 @@ import {
   loadLatestBrief,
   saveLatestBrief,
 } from './aiBriefing.mjs';
+
+const optionsScoreCache = new Map();
 
 function collectSymbols(portfolioState, watchlist) {
   const syms = new Set();
@@ -84,6 +87,21 @@ async function runCycle(
     if (bridge.alerts.length) {
       alerts.push(...bridge.alerts);
       console.log(`[ai-trading-bridge] Added ${bridge.alerts.length} alert(s) from PatternScanner/Live API.`);
+    }
+  }
+
+  // Automated 8-Gate option-chain scoring on ETF OPPORTUNITY alerts (live Yahoo chain w/ BSM fallback)
+  if (config.aiBrief?.autoScoreOptions) {
+    try {
+      await enrichOpportunityAlerts({
+        alerts,
+        indicatorsBySymbol,
+        portfolioState,
+        now,
+        cache: optionsScoreCache,
+      });
+    } catch (err) {
+      console.warn('[options-scorer] warning:', err.message);
     }
   }
 
@@ -185,6 +203,53 @@ async function runCycle(
     } else if (skipForQuiet && !config.dryRun && dueBriefSlot.slotKey !== 'manual') {
       markBriefSlotSent(alertState, dueBriefSlot.dateStr, dueBriefSlot.slotKey);
       console.log(`[brief] ${dueBriefSlot.slotKey} quiet (onlyOnAction=true) — saved locally, notification suppressed.`);
+    }
+  }
+
+  // Event-driven instant AI reaction brief when a new CRITICAL or WARNING alert notifies
+  const urgentTriggered = newlyNotified.filter((a) => a.severity === 'CRITICAL' || a.severity === 'WARNING');
+  const urgentCooldownMs = (config.aiBrief?.urgentCooldownMinutes || 30) * 60 * 1000;
+  const lastUrgentMs = Number(alertState.lastUrgentBriefAtMs || 0);
+  if (
+    !dueBriefSlot &&
+    config.aiBrief?.enabled &&
+    config.aiBrief?.onUrgent &&
+    urgentTriggered.length > 0 &&
+    !suppressSend &&
+    (now.getTime() - lastUrgentMs >= urgentCooldownMs)
+  ) {
+    try {
+      const brief = await generateDecisionBrief({
+        config,
+        snapshot,
+        alerts,
+        portfolioState,
+        ibkrFlex,
+        slot: 'urgent-trigger',
+        now,
+      });
+      if (!config.dryRun) {
+        saveLatestBrief(config.aiBrief.latestBriefPath, brief);
+      }
+      if (typeof onBriefGenerated === 'function') {
+        onBriefGenerated(brief);
+      }
+      const sev = urgentTriggered.some((a) => a.severity === 'CRITICAL') ? 'CRITICAL' : 'WARNING';
+      const res = await dispatchNotification(config, {
+        subject: `[URGENT AI REACTION] ${urgentTriggered[0].title}`,
+        text: brief.text,
+        severity: sev,
+      });
+      if (!config.dryRun) {
+        alertState.lastUrgentBriefAtMs = now.getTime();
+      }
+      if (res.failed.length) {
+        console.error('[brief:urgent] Failed channels:', res.failed);
+      } else if (res.delivered.length) {
+        console.log(`[brief:urgent] Delivered (${brief.provider}/${brief.model}) via:`, res.delivered.join(', '));
+      }
+    } catch (err) {
+      console.error('[brief:urgent] Error:', err.message);
     }
   }
 

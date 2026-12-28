@@ -76,6 +76,9 @@ export function loadConfig() {
         .map((s) => s.trim())
         .filter(Boolean),
       onlyOnAction: toBool(process.env.AI_BRIEF_ONLY_ON_ACTION, false),
+      onUrgent: toBool(process.env.AI_BRIEF_ON_URGENT, true),
+      urgentCooldownMinutes: Math.max(5, toNum(process.env.AI_BRIEF_URGENT_COOLDOWN_MINUTES, 30)),
+      autoScoreOptions: toBool(process.env.AUTO_SCORE_OPTIONS, true),
       provider: (process.env.AI_BRIEF_PROVIDER || '').trim(),
       model: (process.env.AI_BRIEF_MODEL || '').trim(),
       geminiApiKey: (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim(),

@@ -11,6 +11,7 @@ import {
   buildDeterministicFallbackBrief,
 } from '../src/aiBriefing.mjs';
 import { startApiServer } from '../src/apiServer.mjs';
+import { scoreSpreadCandidate, enrichOpportunityAlerts } from '../src/optionsAutoScorer.mjs';
 
 test('parseIbkrFlexXml & mergeIbkrFlexIntoPortfolio update IBKR stops/cash and preserve Psagot', () => {
   const xml = `
@@ -208,4 +209,85 @@ test('apiServer serves auth-protected GET /api/brief and POST /api/brief', async
   } finally {
     await server.close();
   }
+});
+
+test('scoreSpreadCandidate & enrichOpportunityAlerts support live chain, BSM fallback, and credit fee floor', async () => {
+  const now = new Date('2026-12-28T13:00:00Z');
+  const mockChain = {
+    source: 'live',
+    expiryStr: '2027-02-19',
+    dte: 53,
+    calls: [],
+    puts: [
+      { strike: 54, bid: 0.90, ask: 0.96, mid: 0.93, openInterest: 1200 },
+      { strike: 55, bid: 1.24, ask: 1.30, mid: 1.27, openInterest: 2100 },
+      { strike: 57, bid: 2.02, ask: 2.08, mid: 2.05, openInterest: 3400 },
+    ],
+  };
+
+  const liveScored = scoreSpreadCandidate({
+    symbol: 'EEM',
+    strategy: 'bear_put',
+    spot: 57.11,
+    atr14: 1.4,
+    hv20: 30.4,
+    adx14: 21.6,
+    rsi14: 46.1,
+    cash: 1792.66,
+    netLiq: 3375.85,
+    existingSpreadRisk: 126,
+    chain: mockChain,
+    now,
+  });
+  assert.equal(liveScored.source, 'LIVE CHAIN');
+  assert.equal(liveScored.verdict, 'PASS');
+  assert.equal(liveScored.details.rtFeeUsd, 8);
+  assert.equal(liveScored.details.earlyCloseDate, '2027-01-29');
+  assert.match(liveScored.summaryLine, /\[8-Gate Quant: PASS \(LIVE CHAIN\)/);
+
+  const cheapCredit = scoreSpreadCandidate({
+    symbol: 'SLV',
+    strategy: 'bear_call_credit',
+    spot: 38.30,
+    atr14: 1.5,
+    hv20: 49.4,
+    adx14: 26,
+    rsi14: 41.9,
+    cash: 1792.66,
+    netLiq: 3375.85,
+    existingSpreadRisk: 126,
+    chain: {
+      source: 'live',
+      expiryStr: '2027-02-05',
+      dte: 39,
+      calls: [
+        { strike: 40, bid: 1.00, ask: 1.06, mid: 1.03, openInterest: 1500 },
+        { strike: 42, bid: 0.48, ask: 0.54, mid: 0.51, openInterest: 1400 },
+      ],
+      puts: [],
+    },
+    now,
+  });
+  assert.equal(cheapCredit.verdict, 'FAIL');
+  assert.match(cheapCredit.summaryLine, /Credit \$0\.52<\$0\.75/);
+
+  const alerts = [
+    { key: 'radar:etf-bear:EEM', severity: 'OPPORTUNITY', engine: 'ETF Options Radar', title: 'BEAR PUT EEM', body: 'Base alert body' },
+    { key: 'radar:etf-bull:SPY', severity: 'OPPORTUNITY', engine: 'ETF Options Radar', title: 'BULL CALL SPY', body: 'SPY base' },
+  ];
+  await enrichOpportunityAlerts({
+    alerts,
+    indicatorsBySymbol: {
+      EEM: { price: 57.11, atr14: 1.4, hv20: 30.4, adx14: 21.6, rsi14: 46.1 },
+      SPY: { price: 740.23, atr14: 7.5, hv20: 21.0, adx14: 24.8, rsi14: 56.8 },
+    },
+    portfolioState: {
+      cash_snapshots: { ibkr_usd_excess_liquidity: { cash_net: 1792.66, net_liquidity: 3375.85 } },
+      active_positions: [{ instrument_type: 'vertical_debit_spread', total_cost_basis_usd: 126 }],
+    },
+    now,
+    fetchChainFn: async (sym) => (sym === 'EEM' ? mockChain : null),
+  });
+  assert.match(alerts[0].body, /\[8-Gate Quant: PASS \(LIVE CHAIN\)/);
+  assert.match(alerts[1].body, /\[8-Gate Quant: (?:PASS|WARN|FAIL) \(BSM ESTIMATE\)/);
 });
