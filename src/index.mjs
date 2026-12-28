@@ -114,6 +114,9 @@ async function runCycle(
   if (config.suppressAckedNotifications && !ignoreCooldown && ackedKeys.size > 0) {
     toSend = toSend.filter((a) => !ackedKeys.has(a.key));
   }
+  if (config.suppressFailedQuantNotifications && !ignoreCooldown) {
+    toSend = toSend.filter((a) => !(a.severity === 'OPPORTUNITY' && a.quantScore?.verdict === 'FAIL'));
+  }
   const suppressSend = !config.dryRun && !notify;
 
   console.log(`[scan] Evaluated ${Object.keys(indicatorsBySymbol).length}/${symbols.length} symbols | ${alerts.length} active triggers | ${suppressSend ? '0 (notify disabled)' : `${toSend.length} new to send`}`);

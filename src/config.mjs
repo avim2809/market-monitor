@@ -46,6 +46,7 @@ export function loadConfig() {
     morningDigestTime: (process.env.MORNING_DIGEST_TIME || '09:30').trim(),
     cooldownHours: Math.max(0.25, toNum(process.env.COOLDOWN_HOURS, 6)),
     suppressAckedNotifications: toBool(process.env.SUPPRESS_ACKED_NOTIFICATIONS, true),
+    suppressFailedQuantNotifications: toBool(process.env.SUPPRESS_FAILED_QUANT_NOTIFICATIONS, true),
     dryRun: toBool(process.env.DRY_RUN, false),
 
     github: {

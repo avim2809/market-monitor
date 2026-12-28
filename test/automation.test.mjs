@@ -12,6 +12,10 @@ import {
 } from '../src/aiBriefing.mjs';
 import { startApiServer } from '../src/apiServer.mjs';
 import { scoreSpreadCandidate, enrichOpportunityAlerts } from '../src/optionsAutoScorer.mjs';
+import { loadAlertState, saveAlertState, filterAndTrackAlerts, markAlertsSent } from '../src/stateStore.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 test('parseIbkrFlexXml & mergeIbkrFlexIntoPortfolio update IBKR stops/cash and preserve Psagot', () => {
   const xml = `
@@ -290,4 +294,37 @@ test('scoreSpreadCandidate & enrichOpportunityAlerts support live chain, BSM fal
   });
   assert.match(alerts[0].body, /\[8-Gate Quant: PASS \(LIVE CHAIN\)/);
   assert.match(alerts[1].body, /\[8-Gate Quant: (?:PASS|WARN|FAIL) \(BSM ESTIMATE\)/);
+});
+
+test('filterAndTrackAlerts keeps radar anti-flap cooldown, clears urgent keys, and loadAlertState keeps lastUrgentBriefAtMs', () => {
+  const t0 = Date.parse('2026-12-28T18:00:00Z');
+  const state = { sentAt: {}, lastDigestDate: null, sentBriefSlots: {}, lastUrgentBriefAtMs: 0 };
+  const spy = { key: 'radar:etf-bull:SPY', severity: 'OPPORTUNITY' };
+  const slv = { key: 'opt:invalid-near:SLV:2027-02-19', severity: 'WARNING' };
+
+  markAlertsSent([spy, slv], state, t0);
+  // 10m later both briefly resolve (SPY flaps off 50-DMA; SLV retreats safely)
+  assert.deepEqual(filterAndTrackAlerts([], state, 6, t0 + 10 * 60 * 1000), []);
+  assert.equal(state.sentAt[spy.key], t0, 'radar key should stay on cooldown during 6h window');
+  assert.equal(state.sentAt[slv.key], undefined, 'urgent opt key should clear immediately on resolve');
+
+  // 20m later both reappear: SPY suppressed, SLV re-triggers immediately!
+  const retriggered = filterAndTrackAlerts([spy, slv], state, 6, t0 + 20 * 60 * 1000);
+  assert.deepEqual(retriggered.map((a) => a.key), [slv.key]);
+
+  // After 6h cooldown expires, SPY is allowed again if it triggers
+  const afterCooldown = filterAndTrackAlerts([spy], state, 6, t0 + 6 * 3600 * 1000 + 1000);
+  assert.deepEqual(afterCooldown.map((a) => a.key), [spy.key]);
+
+  // loadAlertState preserves lastUrgentBriefAtMs
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-state-'));
+  const stateFile = path.join(tmpDir, 'alert_state.json');
+  try {
+    state.lastUrgentBriefAtMs = 123456789;
+    saveAlertState(stateFile, state);
+    const loaded = loadAlertState(stateFile);
+    assert.equal(loaded.lastUrgentBriefAtMs, 123456789);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
