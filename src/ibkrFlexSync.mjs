@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const IBKR_FLEX_SEND_URL = 'https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.SendRequest';
-const IBKR_FLEX_GET_URL = 'https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.GetStatement';
+const IBKR_FLEX_SEND_URL = 'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest';
+const IBKR_FLEX_GET_URL = 'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement';
 
 function parseXmlAttrs(attrString) {
   const out = {};
@@ -58,12 +58,12 @@ export function parseIbkrFlexXml(xml) {
     .filter((r) => !r.levelOfDetail || String(r.levelOfDetail).toUpperCase() === 'SUMMARY')
     .map((r) => ({
       symbol: normalizeSymbol(r.symbol),
-      assetCategory: String(r.assetCategory || 'STK').toUpperCase(),
-      quantity: toFinite(r.position),
+      assetCategory: String(r.assetCategory || r.assetClass || 'STK').toUpperCase(),
+      quantity: toFinite(r.position ?? r.quantity),
       markPrice: toFinite(r.markPrice),
       positionValue: toFinite(r.positionValue),
       costBasisPrice: toFinite(r.costBasisPrice),
-      fifoPnlUnrealized: toFinite(r.fifoPnlUnrealized),
+      fifoPnlUnrealized: toFinite(r.fifoPnlUnrealized ?? r.fifoUnrealizedPNL),
       currency: String(r.currency || 'USD').toUpperCase(),
       strike: toFinite(r.strike),
       expiry: r.expiry || null,
@@ -83,7 +83,7 @@ export function parseIbkrFlexXml(xml) {
       orderId: r.orderID || r.orderId || null,
       orderType: String(r.orderType || '').toUpperCase(),
       stopPrice: toFinite(r.trailingStopPrice) ?? toFinite(r.stopPrice) ?? toFinite(r.auxPrice),
-      quantity: toFinite(r.quantity ?? r.remainingQuantity),
+      quantity: toFinite(r.quantity ?? r.remainingQuantity ?? r.totalQuantity),
       tif: r.tif || null,
       status: r.orderStatus || r.status || 'PreSubmitted',
     }))
@@ -173,11 +173,12 @@ async function fetchIbkrFlexStatement(token, queryId) {
   }
   const refCode = extractTagText(sendXml, 'ReferenceCode');
   if (!refCode) throw new Error('Flex SendRequest missing ReferenceCode');
+  const getBaseUrl = extractTagText(sendXml, 'Url') || IBKR_FLEX_GET_URL;
 
   // Official IBKR Flex API requires brief wait while statement generates (code 1019 = still generating)
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await sleep(attempt === 0 ? 1500 : 2500);
-    const getUrl = `${IBKR_FLEX_GET_URL}?q=${encodeURIComponent(refCode)}&t=${encodeURIComponent(token)}&v=3`;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await sleep(attempt === 0 ? 2000 : 3000);
+    const getUrl = `${getBaseUrl}?q=${encodeURIComponent(refCode)}&t=${encodeURIComponent(token)}&v=3`;
     const getRes = await fetch(getUrl, {
       headers: { 'User-Agent': 'market-monitor/1.0' },
       signal: AbortSignal.timeout(20000),
