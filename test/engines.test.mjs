@@ -122,3 +122,24 @@ test('mapAiTradingAlerts normalizes PatternScanner matches and critical/warning 
   assert.equal(alerts[1].severity, 'CRITICAL');
   assert.match(alerts[1].title, /Kill Switch/);
 });
+
+test('evaluateAllEngines flags Bear Call Credit (high vol) and Engine 3 Macro ETF (UUP)', () => {
+  const { alerts } = evaluateAllEngines({
+    portfolioState: { active_positions: [], upcoming_actions: [] },
+    watchlist: {
+      etf_options_universe: ['XLK'],
+      engine3_macro_etfs: ['UUP'],
+      fx_gold_universe: [],
+      stock_watchlist: [],
+    },
+    indicatorsBySymbol: {
+      XLK: { price: 167.5, dayChangePct: -1.0, sma50: 170.0, sma200: 175.0, rsi14: 50, adx14: 22, plusDi: 16, minusDi: 28, atr14: 3.5, hv20: 38.0, hvRatio: 1.15, pctAboveSma50: -1.5, currency: 'USD' },
+      UUP: { price: 29.68, dayChangePct: 0.2, sma50: 29.50, sma200: 28.90, rsi14: 46, adx14: 19, plusDi: 22, minusDi: 18, atr14: 0.35, hv20: 11.8, hvRatio: 0.95, pctAboveSma50: 0.6, currency: 'USD' },
+    },
+    now: new Date('2026-12-28T12:00:00Z'),
+    tz: 'Asia/Jerusalem',
+  });
+  const keys = new Set(alerts.map((a) => a.key));
+  assert.ok(keys.has('radar:etf-credit-bear:XLK'));
+  assert.ok(keys.has('radar:engine3:UUP'));
+});

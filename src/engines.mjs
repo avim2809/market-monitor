@@ -253,6 +253,7 @@ export function evaluateAllEngines({ portfolioState, watchlist, indicatorsBySymb
 
     const minWidth = ind.atr14 != null ? Math.max(1, Math.ceil(ind.atr14 * 0.5)) : null;
 
+    // Debit Spreads (low/normal vol ratio <= 1.15)
     if (isBull && ind.adx14 >= 20 && ind.rsi14 >= 45 && ind.rsi14 <= 66 && hvOk && stretchOk) {
       alerts.push({
         key: `radar:etf-bull:${sym}`,
@@ -268,6 +269,53 @@ export function evaluateAllEngines({ portfolioState, watchlist, indicatorsBySymb
         engine: 'ETF Options Radar',
         title: `BEAR PUT candidate: ${sym} ($${ind.price.toFixed(2)})`,
         body: `Trend < SMA50 ($${ind.sma50.toFixed(2)}) & SMA200 ($${ind.sma200.toFixed(2)}), ADX ${ind.adx14.toFixed(1)}, -DI ${ind.minusDi.toFixed(1)} > +DI ${ind.plusDi.toFixed(1)}, RSI ${ind.rsi14.toFixed(1)}, HV20 ${fmtNum(ind.hv20)}% (ratio ${fmtNum(ind.hvRatio, 2)}). Min width >= $${minWidth ?? '?'}. Run analyze_spread.mjs + WarrenAI Senior Analyst 2.1.`,
+      });
+    }
+
+    // Defined-Risk Credit Spreads (elevated vol: HV20 >= 25% & hvRatio >= 1.05)
+    const creditVolOk = ind.hv20 != null && ind.hv20 >= 25 && ind.hvRatio != null && ind.hvRatio >= 1.05;
+    if (creditVolOk && isBull && ind.adx14 >= 18 && ind.rsi14 >= 40 && ind.rsi14 <= 68) {
+      alerts.push({
+        key: `radar:etf-credit-bull:${sym}`,
+        severity: 'OPPORTUNITY',
+        engine: 'ETF Options Radar',
+        title: `BULL PUT CREDIT candidate: ${sym} ($${ind.price.toFixed(2)})`,
+        body: `Elevated vol HV20 ${ind.hv20.toFixed(1)}% (ratio ${ind.hvRatio.toFixed(2)}), > SMA50/200, ADX ${ind.adx14.toFixed(1)}, RSI ${ind.rsi14.toFixed(1)}. Target 30-45 DTE, >= 30% width & >= $0.75 credit (Cash >= max loss).`,
+      });
+    } else if (creditVolOk && isBear && ind.adx14 >= 18 && ind.rsi14 >= 32 && ind.rsi14 <= 60) {
+      alerts.push({
+        key: `radar:etf-credit-bear:${sym}`,
+        severity: 'OPPORTUNITY',
+        engine: 'ETF Options Radar',
+        title: `BEAR CALL CREDIT candidate: ${sym} ($${ind.price.toFixed(2)})`,
+        body: `Elevated vol HV20 ${ind.hv20.toFixed(1)}% (ratio ${ind.hvRatio.toFixed(2)}), < SMA50/200, ADX ${ind.adx14.toFixed(1)}, RSI ${ind.rsi14.toFixed(1)}. Target 30-45 DTE, >= 30% width & >= $0.75 credit (Cash >= max loss).`,
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3b. Engine 3 — 1x Unleveraged Macro / Sector ETF Radar (IBKR Cash, 0% swap)
+  // ---------------------------------------------------------------------------
+  for (const sym of watchlist?.engine3_macro_etfs || []) {
+    const ind = indicatorsBySymbol[sym];
+    if (!ind || ind.price == null || ind.sma50 == null || ind.sma200 == null || ind.adx14 == null || ind.rsi14 == null) continue;
+    const pct50 = ind.pctAboveSma50;
+    if (
+      ind.price > ind.sma50 &&
+      ind.price > ind.sma200 &&
+      ind.adx14 >= 15 &&
+      ind.rsi14 >= 42 &&
+      ind.rsi14 <= 66 &&
+      pct50 != null &&
+      pct50 >= -1.0 &&
+      pct50 <= 6.0
+    ) {
+      alerts.push({
+        key: `radar:engine3:${sym}`,
+        severity: 'OPPORTUNITY',
+        engine: 'Engine 3 Macro ETF',
+        title: `MACRO ETF (1x Cash) setup: ${sym} ($${ind.price.toFixed(2)})`,
+        body: `> SMA50 ($${ind.sma50.toFixed(2)}, +${pct50.toFixed(1)}%) & > SMA200 ($${ind.sma200.toFixed(2)}), ADX ${ind.adx14.toFixed(1)}, RSI ${ind.rsi14.toFixed(1)}, HV20 ${fmtNum(ind.hv20)}%. Fit: $450-$600 IBKR Cash slot (0% swap, 1.8-2.2x ATR trail).`,
       });
     }
   }

@@ -6,30 +6,14 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=monitor
-Group=monitor
-WorkingDirectory=/local/store/git/market-monitor
-EnvironmentFile=/local/store/git/market-monitor/.env
-ExecStart=/usr/bin/node /local/store/git/market-monitor/src/index.mjs
+WorkingDirectory=/opt/market-monitor
+EnvironmentFile=/opt/market-monitor/.env
+ExecStart=/usr/bin/node /opt/market-monitor/src/index.mjs
 Restart=always
 RestartSec=10
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=market-monitor
-
-# Hardening (least-privilege non-root daemon; writable only in data/)
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectSystem=strict
-ProtectHome=yes
-ReadWritePaths=/local/store/git/market-monitor/data
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectControlGroups=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-RestrictRealtime=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
 
 [Install]
 WantedBy=multi-user.target

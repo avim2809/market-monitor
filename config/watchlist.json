@@ -8,8 +8,25 @@
     "XLE",
     "XLF",
     "XLI",
+    "XLK",
+    "EEM",
     "IWM",
     "UUP"
+  ],
+  "engine3_macro_etfs": [
+    "UUP",
+    "TLT",
+    "IEF",
+    "XLE",
+    "XLF",
+    "XLI",
+    "XLK",
+    "XLV",
+    "XLU",
+    "XLP",
+    "EWJ",
+    "VGK",
+    "EEM"
   ],
   "fx_gold_universe": [
     { "symbol": "EURUSD=X", "label": "EUR/USD", "decimals": 4 },

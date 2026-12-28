@@ -6,8 +6,6 @@ import { evaluateAllEngines, buildMorningDigest } from './engines.mjs';
 import { loadAlertState, saveAlertState, filterAndTrackAlerts, markAlertsSent } from './stateStore.mjs';
 import { dispatchNotification, formatAlertsBatch, getConfiguredChannels } from './notifiers.mjs';
 import { fetchAiTradingBridgeAlerts } from './aiTradingBridge.mjs';
-import { loadAlertFeed, saveAlertFeed, recordScanResult } from './alertFeed.mjs';
-import { startApiServer } from './apiServer.mjs';
 
 function collectSymbols(portfolioState, watchlist) {
   const syms = new Set();
@@ -16,23 +14,13 @@ function collectSymbols(portfolioState, watchlist) {
     if (s) syms.add(s);
   }
   for (const s of watchlist?.etf_options_universe || []) syms.add(s);
+  for (const s of watchlist?.engine3_macro_etfs || []) syms.add(s);
   for (const item of watchlist?.stock_watchlist || []) syms.add(item.symbol);
   for (const fx of watchlist?.fx_gold_universe || []) syms.add(fx.symbol);
   return [...syms];
 }
 
-async function runCycle(
-  config,
-  {
-    forceDigest = false,
-    ignoreCooldown = false,
-    notify = true,
-    alertFeed = null,
-    persistFeed = true,
-    nextPollAt = null,
-    onScanComplete = null,
-  } = {},
-) {
+async function runCycle(config, { forceDigest = false, ignoreCooldown = false } = {}) {
   const now = new Date();
   const local = getLocalParts(now, config.tz);
   const watchlist = loadWatchlist(config.watchlistPath);
@@ -72,22 +60,14 @@ async function runCycle(
 
   const alertState = loadAlertState(config.alertStatePath);
   const toSend = ignoreCooldown ? alerts : filterAndTrackAlerts(alerts, alertState, config.cooldownHours, now.getTime());
-  const suppressSend = !config.dryRun && !notify;
 
-  console.log(`[scan] Evaluated ${Object.keys(indicatorsBySymbol).length}/${symbols.length} symbols | ${alerts.length} active triggers | ${suppressSend ? '0 (notify disabled)' : `${toSend.length} new to send`}`);
+  console.log(`[scan] Evaluated ${Object.keys(indicatorsBySymbol).length}/${symbols.length} symbols | ${alerts.length} active triggers | ${toSend.length} new to send`);
 
-  let newlyNotified = [];
-  let deliveredChannels = [];
-
-  if (toSend.length > 0 && !suppressSend) {
+  if (toSend.length > 0) {
     const batch = formatAlertsBatch(toSend);
     const res = await dispatchNotification(config, batch);
     if (res.dryRun || res.delivered.length > 0) {
-      if (!config.dryRun) {
-        markAlertsSent(toSend, alertState, now.getTime());
-        newlyNotified = toSend;
-        deliveredChannels = res.delivered;
-      }
+      if (!config.dryRun) markAlertsSent(toSend, alertState, now.getTime());
     }
     if (res.failed.length) {
       console.error('[notify] Failed channels:', res.failed);
@@ -96,14 +76,14 @@ async function runCycle(
     }
   }
 
-  // Morning Digest text (always computed for dashboard/API; sent once per weekday)
-  const digestText = buildMorningDigest({ snapshot, portfolioState, alerts });
+  // Morning Digest trigger (Mon-Fri once per day at MORNING_DIGEST_TIME)
   const [dh, dm] = config.morningDigestTime.split(':').map(Number);
   const digestMinutes = (dh || 9) * 60 + (dm || 30);
   const isWeekday = local.weekday !== 'Sat' && local.weekday !== 'Sun';
   const shouldDigest = forceDigest || (isWeekday && alertState.lastDigestDate !== local.dateStr && local.minutesOfDay >= digestMinutes);
 
-  if (shouldDigest && !suppressSend) {
+  if (shouldDigest) {
+    const digestText = buildMorningDigest({ snapshot, portfolioState, alerts });
     const res = await dispatchNotification(config, {
       subject: `Morning Market Digest (${local.dateStr})`,
       text: digestText,
@@ -119,53 +99,9 @@ async function runCycle(
     }
   }
 
-  if (!config.dryRun && notify) {
+  if (!config.dryRun) {
     saveAlertState(config.alertStatePath, alertState);
   }
-
-  const lastScan = {
-    ranAt: now.toISOString(),
-    localTime: `${local.dateStr} ${local.timeStr} ${config.tz}`,
-    portfolioSource: source,
-    symbolsTotal: symbols.length,
-    symbolsEvaluated: Object.keys(indicatorsBySymbol).length,
-    quoteErrors: errors.length,
-    aiTradingBridge: {
-      enabled: bridge.enabled,
-      errors: bridge.errors,
-      alertsCount: bridge.alerts.length,
-    },
-    channelsConfigured: getConfiguredChannels(config),
-    activeMarketWindow: isMarketWindowActive(now, config.tz),
-    nextPollAt,
-  };
-
-  const feed = alertFeed || loadAlertFeed(config.alertFeedPath);
-  const delta = recordScanResult(feed, {
-    alerts,
-    newlyNotified,
-    deliveredChannels,
-    alertState,
-    snapshot,
-    digest: { dateStr: local.dateStr, text: digestText },
-    lastScan,
-    nowMs: now.getTime(),
-  });
-
-  if (!config.dryRun && persistFeed) {
-    saveAlertFeed(config.alertFeedPath, feed);
-  }
-
-  if (typeof onScanComplete === 'function') {
-    onScanComplete({ feed, delta, newlyNotified, deliveredChannels, lastScan });
-  }
-
-  return {
-    lastScan,
-    delta,
-    activeAlertsCount: feed.activeAlerts.length,
-    newlyNotifiedCount: newlyNotified.length,
-  };
 }
 
 async function main() {
@@ -196,54 +132,12 @@ async function main() {
   }
 
   // Continuous 24/5 Daemon Mode
-  const startedAtMs = Date.now();
-  const alertFeed = loadAlertFeed(config.alertFeedPath);
-  let apiServer = null;
-  let running = false;
-
   console.log(`[daemon] Market Monitor started | TZ=${config.tz} | Poll=${config.pollIntervalMinutes}m | ActiveOnly=${config.activeHoursOnly} | Digest=${config.morningDigestTime} | Channels=${channels.join(', ') || 'stdout-only'}`);
-
-  async function executeScan({ notify = true } = {}) {
-    if (running) return { busy: true };
-    running = true;
-    try {
-      const nextPollAt = new Date(Date.now() + config.pollIntervalMinutes * 60 * 1000).toISOString();
-      return await runCycle(config, {
-        notify,
-        alertFeed,
-        persistFeed: true,
-        nextPollAt,
-        onScanComplete: ({ delta, newlyNotified, deliveredChannels, lastScan }) => {
-          apiServer?.broadcast('scan', { lastScan, delta });
-          if (delta.triggeredCount > 0 || delta.resolvedCount > 0 || newlyNotified.length > 0) {
-            apiServer?.broadcast('alerts', {
-              triggeredCount: delta.triggeredCount,
-              resolvedCount: delta.resolvedCount,
-              notifiedCount: newlyNotified.length,
-              deliveredChannels,
-            });
-          }
-        },
-      });
-    } finally {
-      running = false;
-    }
-  }
-
-  if (config.api.enabled) {
-    apiServer = await startApiServer({
-      config,
-      startedAtMs,
-      getFeed: () => alertFeed,
-      saveFeed: (feed) => saveAlertFeed(config.alertFeedPath, feed),
-      triggerScan: ({ notify = true } = {}) => executeScan({ notify }),
-      isScanInProgress: () => running,
-    });
-    console.log(`[api] Dashboard & Alert API listening on http://${apiServer.host}:${apiServer.port} (auth: ${config.api.apiKey ? 'api-key' : 'loopback-open'})`);
-  }
+  let running = false;
 
   async function tick() {
     if (running) return;
+    running = true;
     try {
       const now = new Date();
       const local = getLocalParts(now, config.tz);
@@ -255,28 +149,24 @@ async function main() {
         console.log(`[${local.dateStr} ${local.timeStr}] Outside active market window — skipping quote poll.`);
         return;
       }
-      await executeScan({ notify: true });
+      await runCycle(config);
     } catch (err) {
       console.error('[daemon] Cycle error:', err.message);
+    } finally {
+      running = false;
     }
   }
 
   await tick();
   const timer = setInterval(tick, config.pollIntervalMinutes * 60 * 1000);
 
-  let shuttingDown = false;
-  const shutdown = async (sig) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
+  const shutdown = (sig) => {
     console.log(`[daemon] Received ${sig}, shutting down cleanly.`);
     clearInterval(timer);
-    try {
-      await apiServer?.close();
-    } catch {}
     process.exit(0);
   };
-  process.on('SIGINT', () => { void shutdown('SIGINT'); });
-  process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 main().catch((err) => {

@@ -64,38 +64,6 @@ node src/index.mjs --test-notify            # Verify Telegram + Discord/Slack + 
 DRY_RUN=true node src/index.mjs --once --digest  # Live dry-run scan + morning digest
 ```
 
-## Agent Alert API & Live Web Dashboard
-When running in daemon mode, `market-monitor` serves a zero-dependency web dashboard and alert review API on **`http://127.0.0.1:8090`** (loopback-only by default; configurable via `API_ENABLED`, `API_HOST`, `API_PORT`, and optional `API_KEY`).
-
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /` | Live dark-mode web dashboard (SSE updates, filters, Ack, Scan Now, Copy Markdown) |
-| `GET /api/health` | Service health, uptime, scan timestamps, alert counts by severity |
-| `GET /api/summary` | Full structured agent summary (`?format=markdown` returns LLM-ready Markdown) |
-| `GET /api/alerts` | Active alerts (`?severity=CRITICAL,WARNING`, `?engine=...`, `?unacked=true`, `?since=<ISO>`) |
-| `GET /api/alerts/history` | Triggered/notified/resolved/acknowledged history (`?limit=50`, `?event=...`, `?severity=...`) |
-| `GET /api/snapshot` | Latest position, option, and ETF snapshot + morning digest |
-| `GET /api/digest` | Latest morning digest (`?format=text` for plain text) |
-| `GET /api/events` | Real-time Server-Sent Events (`connected`, `scan`, `alerts`, `ack`) |
-| `POST /api/alerts/ack` | Acknowledge alert(s): `{"key":"...","by":"agent","note":"..."}` or `{"all":true}` |
-| `POST /api/alerts/unack` | Clear acknowledgement(s): `{"key":"..."}` or `{"all":true}` |
-| `POST /api/scan` | Trigger an immediate scan (`{"notify":true|false}`; returns `409` if busy) |
-
-```bash
-curl -s http://127.0.0.1:8090/api/summary?format=markdown
-curl -s "http://127.0.0.1:8090/api/alerts?unacked=true&severity=CRITICAL,WARNING"
-curl -s -X POST http://127.0.0.1:8090/api/alerts/ack \
-  -H 'Content-Type: application/json' -d '{"key":"pos:stop-near:TASE:ARPT","by":"agent","note":"Reviewed"}'
-curl -s -X POST http://127.0.0.1:8090/api/scan \
-  -H 'Content-Type: application/json' -d '{"notify":false}'
-```
-
-To view the dashboard from your local machine over SSH:
-```bash
-ssh -L 8090:127.0.0.1:8090 user@YOUR_VPS_IP
-# Open http://127.0.0.1:8090 in your browser
-```
-
 ## Editing Watchlists & Alert Rules
 - Watchlist, ETF universe & FX pairs: `config/watchlist.json` (live-reloaded every poll — no restart needed!).
 - Active positions, stops, `SLV` option bounds & calendar dates: synced automatically from `portfolio/portfolio_state.json` in `avim2809/skills`.
