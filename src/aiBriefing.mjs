@@ -17,6 +17,7 @@ const SYSTEM_PROMPT = [
   'Start your VERY FIRST LINE with EXACTLY one of:',
   '- NO ACTION NEEDED',
   '- ACTION READY — REVIEW & SUBMIT',
+  'Use "ACTION READY — REVIEW & SUBMIT" if any CRITICAL alert is active OR an immediate manual broker exit/cancel/order is required now; otherwise use "NO ACTION NEEDED".',
   '',
   'Hard Rules:',
   '1. Zero margin borrowing (IBKR Cash >= $0.00 always). Ignore Margin Buying Power.',
@@ -199,7 +200,7 @@ async function callGeminiOnce(apiKey, model, userPrompt) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
       contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-      generationConfig: { temperature: 0.2, maxOutputTokens: 1600 },
+      generationConfig: { temperature: 0.2, maxOutputTokens: 8192 },
     }),
     signal: AbortSignal.timeout(25000),
   });
@@ -220,7 +221,15 @@ async function callLlm(providerCfg, userPrompt) {
     }
     if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
     const data = await res.json();
-    const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+    const candidate = data?.candidates?.[0];
+    if (candidate?.finishReason === 'MAX_TOKENS') {
+      throw new Error('Gemini output truncated (MAX_TOKENS)');
+    }
+    const text = (candidate?.content?.parts || [])
+      .filter((p) => !p.thought)
+      .map((p) => p.text || '')
+      .join('')
+      .trim();
     if (!text) throw new Error('Gemini returned empty text');
     return { text, model: activeModel };
   }
